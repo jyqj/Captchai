@@ -612,6 +612,7 @@ class BaseBrowserSolver:
                 session=session,
                 proxy_id=pool_proxy.id,
                 session_id=session.id,
+                proxy_lease_token=proxy_lease_token,
             )
 
         # No session pool: fall back to a fresh context bound to the proxy.
@@ -624,6 +625,7 @@ class BaseBrowserSolver:
             user_agent=user_agent,
             proxy_kind=ProxyKind.POOL_PROXY,
             proxy_id=pool_proxy.id,
+            proxy_lease_token=proxy_lease_token,
         )
 
     async def _maybe_probe_geo(self, proxy_pool: Any, pool_proxy: Any) -> None:
@@ -761,7 +763,10 @@ class BaseBrowserSolver:
                         exc,
                     )
 
-        proxy_id = solve_context.proxy_id or params.pop("_pool_proxy_id", None)
+        stored_proxy_id = params.pop("_pool_proxy_id", None)
+        stored_lease_token = params.pop("_pool_proxy_lease_token", None)
+        proxy_id = solve_context.proxy_id or stored_proxy_id
+        lease_token = solve_context.proxy_lease_token or stored_lease_token
         if proxy_id and self._services is not None:
             proxy_pool = getattr(self._services, "proxy_pool", None)
             if proxy_pool is not None:

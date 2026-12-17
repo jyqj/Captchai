@@ -1,4 +1,4 @@
-"""FastAPI application with Playwright lifecycle management."""
+"""FastAPI application with transactional runtime lifecycle management."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ log = logging.getLogger(__name__)
 
 # Type lists derive from the single registry in ``core.task_types`` so solver
 # registration here, request validation in ``api/routes.py``, and the test
-# roster can't drift apart.
+# roster cannot drift apart.
 _RECAPTCHA_V3_TYPES = types_for_provider(Provider.RECAPTCHA_V3)
 _RECAPTCHA_V2_TYPES = types_for_provider(Provider.RECAPTCHA_V2)
 _HCAPTCHA_TYPES = types_for_provider(Provider.HCAPTCHA)
