@@ -158,7 +158,7 @@ class _FakeVision:
     def __init__(self, indices):
         self.indices = indices
 
-    async def classify(self, req: Any):
+    async def classify(self, req: Any) -> Any:
         return SimpleNamespace(indices=list(self.indices), confidence=0.95)
 
 
@@ -542,7 +542,7 @@ def _vision_config(**over):
         captcha_timeout=30,
     )
     base.update(over)
-    return SimpleNamespace(**base)
+    return cast(Config, SimpleNamespace(**base))
 
 
 def _count_images(messages) -> int:
@@ -938,11 +938,12 @@ def test_camoufox_context_skips_chromium_spoofing() -> None:
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:146.0) "
         "Gecko/20100101 Firefox/146.0"
     )
-    mgr._browser = _CamouFakeBrowser()  # type: ignore[assignment]
+    mgr._browser = cast(Browser, _CamouFakeBrowser())
 
     fp = generate_fingerprint(seed="cf", timezone_id="Europe/Berlin", locale="de-DE")
-    ctx = asyncio.run(
-        mgr._build_context(fp, {"server": "http://p:1"}, forced_ua=None)
+    ctx = cast(
+        _CamouFakeContext,
+        asyncio.run(mgr._build_context(fp, {"server": "http://p:1"}, forced_ua=None)),
     )
     kw = mgr._browser.new_context_kwargs[0]  # type: ignore[attr-defined]
     # Geo + proxy are threaded, but NO Chrome client hints and NO forced UA.
@@ -964,7 +965,7 @@ def test_camoufox_context_honours_forced_ua() -> None:
     mgr = BrowserManager(_ctx_config("camoufox"))
     mgr._runtime = "camoufox"
     mgr._camoufox_user_agent = "Firefox/146.0"
-    mgr._browser = _CamouFakeBrowser()  # type: ignore[assignment]
+    mgr._browser = cast(Browser, _CamouFakeBrowser())
     fp = generate_fingerprint(seed="cf2")
     asyncio.run(mgr._build_context(fp, None, forced_ua="ForcedUA/9.9"))
     kw = mgr._browser.new_context_kwargs[0]  # type: ignore[attr-defined]
@@ -1030,9 +1031,9 @@ def test_engine_version_mismatch_warns_in_lenient_mode() -> None:
 def test_chromium_context_still_injects_stealth_and_client_hints() -> None:
     """Regression: the camoufox branch must not change the Chromium path."""
     mgr = BrowserManager(_ctx_config("chromium"))
-    mgr._browser = _CamouFakeBrowser()  # type: ignore[assignment]
+    mgr._browser = cast(Browser, _CamouFakeBrowser())
     fp = generate_fingerprint(seed="chrome-path")
-    ctx = asyncio.run(mgr._build_context(fp, None))
+    ctx = cast(_CamouFakeContext, asyncio.run(mgr._build_context(fp, None)))
     kw = mgr._browser.new_context_kwargs[0]  # type: ignore[attr-defined]
     assert "extra_http_headers" in kw  # Chrome client hints present
     assert kw["user_agent"] == fp.user_agent

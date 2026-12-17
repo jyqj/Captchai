@@ -17,7 +17,8 @@ from starlette.responses import JSONResponse, Response
 
 from .api import routes as routes_module
 from .api.routes import router
-from .core.config import config
+from .assets.js_loader import verify_assets
+from .core.config import config, config_warnings
 from .core.services import SolverServices, set_services
 from .core.task_types import Provider, types_for_provider
 from .services.browser import BrowserManager

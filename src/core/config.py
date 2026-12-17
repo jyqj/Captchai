@@ -39,6 +39,33 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+_TRUTHY = {"1", "true", "yes"}
+
+# Placeholder values shipped as defaults so the service boots without config,
+# but which point at nothing real. ``config_warnings`` flags them so an operator
+# who forgot to set the corresponding env var sees it at startup instead of
+# discovering it via a confusing connection failure mid-solve.
+_PLACEHOLDER_CLOUD_BASE_URL = "https://your-openai-compatible-endpoint/v1"
+# Default model names shipped so the service boots without config. They're
+# reasonable placeholders, not guaranteed to exist on a given endpoint, so
+# ``config_warnings`` flags them when left untouched — a wrong model name
+# otherwise surfaces as an opaque 404 from the provider mid-solve.
+_PLACEHOLDER_CLOUD_MODEL = "gpt-5.4"
+_PLACEHOLDER_LOCAL_MODEL = "Qwen/Qwen3.5-2B"
+
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    """Parse a boolean env var (``1``/``true``/``yes`` → True).
+
+    Consolidates the ~20 repeated ``os.environ.get(...).strip().lower() in
+    {...}`` expressions that used to litter :func:`load_config`. An unset
+    variable yields ``default``; a set-but-empty value is falsy.
+    """
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in _TRUTHY
+
 
 @dataclass(frozen=True)
 class Config:

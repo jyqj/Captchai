@@ -15,6 +15,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
+from ..assets.js_loader import js_bundle_version
 from ..core.config import config
 from ..core.task_types import ValidationKind, names_for_validation
 from ..models.task import (
@@ -32,6 +33,7 @@ from ..core.services import get_services
 from ..orchestration.store import IdempotencyConflict
 from ..services.outcome import record_real_outcome
 from ..services.task_manager import QueueFull, TaskStatus, task_manager
+from .error_codes import ApiErrorCode
 
 log = logging.getLogger(__name__)
 
@@ -102,7 +104,7 @@ def _check_client_key(client_key: str) -> CreateTaskResponse | None:
     if config.client_key and not _constant_time_eq(client_key, config.client_key):
         return CreateTaskResponse(
             errorId=1,
-            errorCode="ERROR_KEY_DOES_NOT_EXIST",
+            errorCode=ApiErrorCode.KEY_DOES_NOT_EXIST,
             errorDescription="Invalid clientKey",
         )
     return None
@@ -201,7 +203,7 @@ async def create_task(request: CreateTaskRequest) -> CreateTaskResponse:
     if request.task.type not in supported:
         return CreateTaskResponse(
             errorId=1,
-            errorCode="ERROR_TASK_NOT_SUPPORTED",
+            errorCode=ApiErrorCode.TASK_NOT_SUPPORTED,
             errorDescription=f"Task type '{request.task.type}' is not supported. "
             f"Supported: {supported}",
         )
@@ -211,7 +213,7 @@ async def create_task(request: CreateTaskRequest) -> CreateTaskResponse:
         if not request.task.websiteURL or not request.task.websiteKey:
             return CreateTaskResponse(
                 errorId=1,
-                errorCode="ERROR_TASK_PROPERTY_EMPTY",
+                errorCode=ApiErrorCode.TASK_PROPERTY_EMPTY,
                 errorDescription="websiteURL and websiteKey are required",
             )
 
@@ -220,7 +222,7 @@ async def create_task(request: CreateTaskRequest) -> CreateTaskResponse:
         if not request.task.body:
             return CreateTaskResponse(
                 errorId=1,
-                errorCode="ERROR_TASK_PROPERTY_EMPTY",
+                errorCode=ApiErrorCode.TASK_PROPERTY_EMPTY,
                 errorDescription="body (base64 image) is required",
             )
 
@@ -235,7 +237,7 @@ async def create_task(request: CreateTaskRequest) -> CreateTaskResponse:
         if not has_image:
             return CreateTaskResponse(
                 errorId=1,
-                errorCode="ERROR_TASK_PROPERTY_EMPTY",
+                errorCode=ApiErrorCode.TASK_PROPERTY_EMPTY,
                 errorDescription="image data is required for classification tasks",
             )
 
@@ -304,7 +306,7 @@ async def create_task(request: CreateTaskRequest) -> CreateTaskResponse:
         log.warning("Rejecting task (queue full): %s", exc)
         return CreateTaskResponse(
             errorId=1,
-            errorCode="ERROR_NO_SLOT_AVAILABLE",
+            errorCode=ApiErrorCode.NO_SLOT_AVAILABLE,
             errorDescription=str(exc),
         )
 
@@ -321,7 +323,7 @@ async def get_task_result(
     ):
         return GetTaskResultResponse(
             errorId=1,
-            errorCode="ERROR_KEY_DOES_NOT_EXIST",
+            errorCode=ApiErrorCode.KEY_DOES_NOT_EXIST,
             errorDescription="Invalid clientKey",
         )
 
@@ -329,7 +331,7 @@ async def get_task_result(
     if task is None:
         return GetTaskResultResponse(
             errorId=1,
-            errorCode="ERROR_NO_SUCH_CAPCHA_ID",
+            errorCode=ApiErrorCode.NO_SUCH_CAPCHA_ID,
             errorDescription="Task not found",
         )
 
@@ -384,7 +386,7 @@ async def get_task_result(
 
     return GetTaskResultResponse(
         errorId=1,
-        errorCode=task.error_code or "ERROR_CAPTCHA_UNSOLVABLE",
+        errorCode=task.error_code or ApiErrorCode.CAPTCHA_UNSOLVABLE,
         errorDescription=task.error_description,
     )
 
@@ -584,6 +586,7 @@ async def health(request: Request) -> dict[str, object]:
         "model_backends": _model_health(services),
         "cloud_model": config.cloud_model,
         "local_model": config.local_model,
+        "js_bundle_version": js_bundle_version(),
     }
 
 
@@ -722,10 +725,10 @@ async def _report_outcome(
     session state. The in-memory ledger claims under its lock; the Redis
     ledger claims via ``SET {prefix}:reported:{task_id} 1 NX EX <ttl>``.
     """
-    if not _authorized(request.clientKey):
+    if not _client_authorized(request.clientKey):
         return ReportTaskResponse(
             errorId=1,
-            errorCode="ERROR_KEY_DOES_NOT_EXIST",
+            errorCode=ApiErrorCode.KEY_DOES_NOT_EXIST,
             errorDescription="Invalid clientKey",
         )
 
@@ -733,7 +736,7 @@ async def _report_outcome(
     if services is None:
         return ReportTaskResponse(
             errorId=1,
-            errorCode="ERROR_NO_SUCH_CAPCHA_ID",
+            errorCode=ApiErrorCode.NO_SUCH_CAPCHA_ID,
             errorDescription="No solve record for this task",
         )
 
@@ -741,7 +744,7 @@ async def _report_outcome(
     if rec is None:
         return ReportTaskResponse(
             errorId=1,
-            errorCode="ERROR_NO_SUCH_CAPCHA_ID",
+            errorCode=ApiErrorCode.NO_SUCH_CAPCHA_ID,
             errorDescription="No solve record for this task",
         )
 
@@ -754,7 +757,7 @@ async def _report_outcome(
     ):
         return ReportTaskResponse(
             errorId=1,
-            errorCode="ERROR_NO_SUCH_CAPCHA_ID",
+            errorCode=ApiErrorCode.NO_SUCH_CAPCHA_ID,
             errorDescription="No solve record for this task",
         )
 

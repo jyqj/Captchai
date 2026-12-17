@@ -37,6 +37,7 @@ from src.assets.model_pool import ModelPool, ModelUsage  # noqa: E402
 from src.core.config import Config  # noqa: E402
 from src.parsing.vision import VisionRequest, VisionRouter  # noqa: E402
 from src.services.browser import BrowserManager  # noqa: E402
+from tests.support.fakes import as_model_pool, fake_config  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -130,24 +131,8 @@ class FakeRoute:
 # ---------------------------------------------------------------------------
 
 
-def _make_config(**overrides):
-    base = dict(
-        cloud_base_url="http://cloud",
-        cloud_api_key="cloud-key",
-        cloud_model="gpt-cloud",
-        local_base_url="http://local",
-        local_api_key="local-key",
-        local_model="qwen-local",
-        vision_cloud_enabled=True,
-        vision_vote_samples=3,
-        vision_confidence_threshold=0.6,
-        vision_tier2_detail="high",
-        vision_vote_concurrent=True,
-        vision_inline_escalate=True,
-        captcha_timeout=30,
-    )
-    base.update(overrides)
-    return SimpleNamespace(**base)
+def _make_config(**overrides: object) -> Config:
+    return fake_config(**overrides)
 
 
 def _req(**overrides):
@@ -306,7 +291,7 @@ def test_inline_escalation_budget_denial_returns_local():
     )
     pool = _model_pool(local=local, cloud=cloud)
     budget = FakeBudget(allowed=False, downgrade_to="local")
-    router = VisionRouter(pool, config, budget=budget)
+    router = VisionRouter(as_model_pool(pool), config, budget=budget)
 
     result = asyncio.run(router.classify(_req(task_tier=1), client_key="acct-1"))
 
@@ -441,7 +426,7 @@ def test_inline_escalation_engages_voting_when_cloud_also_low():
 # ---------------------------------------------------------------------------
 
 
-def _resource_manager(*, block_hosts=""):
+def _resource_manager(*, block_hosts: str = "") -> BrowserManager:
     """Build a BrowserManager with the default resource policy pre-parsed."""
     config = SimpleNamespace(
         resource_block_enabled=True,

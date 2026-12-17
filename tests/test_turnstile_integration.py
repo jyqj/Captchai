@@ -25,6 +25,7 @@ from src.consumption.ledger import CostLedger  # noqa: E402
 from src.core.config import Config  # noqa: E402
 from src.services.browser import BrowserManager  # noqa: E402
 from src.services.turnstile import TurnstileSolver  # noqa: E402
+from tests.support.fakes import as_browser_manager, fake_config  # noqa: E402
 
 
 # ── fakes ──────────────────────────────────────────────────────
@@ -139,6 +140,7 @@ def _config(**over: Any) -> Config:
         retry_backoff_max=0.0,
         human_mouse_enabled=False,
         human_mouse_jitter_ms=0,
+        **overrides,
     )
     base.update(over)
     return cast(Config, SimpleNamespace(**base))

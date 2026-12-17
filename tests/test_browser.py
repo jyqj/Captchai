@@ -25,6 +25,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from src.core.config import Config  # noqa: E402
 from src.services.browser import resolve_context_options  # noqa: E402
+from tests.support.fakes import fake_config  # noqa: E402
 
 
 def _config() -> Config:
