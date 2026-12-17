@@ -332,7 +332,7 @@ def test_record_helper_produces_solve_record() -> None:
             session_pool=None,
             proxy_pool=None,
         )
-        config = SimpleNamespace(
+        config = fake_config(
             human_mouse_enabled=False,
             human_mouse_jitter_ms=0,
         )
@@ -388,7 +388,7 @@ def test_recaptcha_v2_records_to_ledger() -> None:
             session_pool=None,
             proxy_pool=None,
         )
-        config = SimpleNamespace(
+        config = fake_config(
             human_mouse_enabled=False,
             human_mouse_jitter_ms=0,
             captcha_retries=1,

@@ -35,6 +35,7 @@ from src.parsing.model_call import (  # noqa: E402
 from src.services.classification import ClassificationSolver  # noqa: E402
 from src.services.recognition import CaptchaRecognizer  # noqa: E402
 from src.services.vision_solver import parse_json_object  # noqa: E402
+from tests.support.fakes import as_model_pool  # noqa: E402
 
 
 # --------------------------------------------------------------------------- #

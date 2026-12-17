@@ -375,6 +375,7 @@ class SolveContext:
     session: Any | None = None
     proxy_id: str | None = None
     session_id: str | None = None
+    proxy_lease_token: str | None = None
     #: Set by ``_release_context`` before it touches the context/session, so a
     #: second release (an exception unwinding through two ``finally`` blocks, or
     #: a cancellation caught and re-run) can never double-close a context or
@@ -545,6 +546,11 @@ class BaseBrowserSolver:
             raise RuntimeError(
                 "egress=pool requires a server-side proxy but the pool is empty"
             )
+        proxy_lease_token = getattr(
+            pool_proxy, "_captchai_proxy_lease_token", None
+        )
+        if proxy_lease_token:
+            params["_pool_proxy_lease_token"] = proxy_lease_token
         _bind_attempt(
             params,
             proxy_id=pool_proxy.id,
@@ -612,6 +618,7 @@ class BaseBrowserSolver:
                 session=session,
                 proxy_id=pool_proxy.id,
                 session_id=session.id,
+                proxy_lease_token=proxy_lease_token,
             )
 
         # No session pool: fall back to a fresh context bound to the proxy.
@@ -624,6 +631,7 @@ class BaseBrowserSolver:
             user_agent=user_agent,
             proxy_kind=ProxyKind.POOL_PROXY,
             proxy_id=pool_proxy.id,
+            proxy_lease_token=proxy_lease_token,
         )
 
     async def _maybe_probe_geo(self, proxy_pool: Any, pool_proxy: Any) -> None:
@@ -761,17 +769,37 @@ class BaseBrowserSolver:
                         exc,
                     )
 
-        proxy_id = solve_context.proxy_id or params.pop("_pool_proxy_id", None)
+        stored_proxy_id = params.pop("_pool_proxy_id", None)
+        stored_lease_token = params.pop("_pool_proxy_lease_token", None)
+        proxy_id = solve_context.proxy_id or stored_proxy_id
+        lease_token = solve_context.proxy_lease_token or stored_lease_token
         if proxy_id and self._services is not None:
             proxy_pool = getattr(self._services, "proxy_pool", None)
             if proxy_pool is not None:
                 try:
-                    await proxy_pool.report(
-                        proxy_id,
-                        success=solved,
-                        bytes_used=bytes_used,
-                        stage=_proxy_report_stage(params, solved, attempt),
-                    )
+                    stage = _proxy_report_stage(params, solved, attempt)
+                    report_solve = getattr(proxy_pool, "report_solve", None)
+                    if lease_token and callable(report_solve):
+                        await report_solve(
+                            proxy_id,
+                            lease_token=str(lease_token),
+                            success=solved,
+                            bytes_used=bytes_used,
+                            sitekey=str(params.get("websiteKey") or ""),
+                            stage=stage,
+                        )
+                    else:
+                        await proxy_pool.report(
+                            proxy_id,
+                            success=solved,
+                            bytes_used=bytes_used,
+                            stage=stage,
+                        )
+                        sitekey = params.get("websiteKey")
+                        if sitekey:
+                            await proxy_pool.report_sitekey(
+                                proxy_id, sitekey, success=solved
+                            )
                     if solved:
                         # Lets the real-outcome closure (siteverify) skip a
                         # second proxy-success report for the same attempt.
@@ -780,18 +808,6 @@ class BaseBrowserSolver:
                     raise
                 except Exception as exc:  # noqa: BLE001 - bookkeeping only
                     log.warning("proxy pool report failed for %s: %s", proxy_id, exc)
-                sitekey = params.get("websiteKey")
-                if sitekey:
-                    try:
-                        await proxy_pool.report_sitekey(
-                            proxy_id, sitekey, success=solved
-                        )
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as exc:  # noqa: BLE001 - bookkeeping only
-                        log.warning(
-                            "proxy sitekey report failed for %s: %s", proxy_id, exc
-                        )
 
     # ── real-page solve template (reCAPTCHA v2 / v3) ───────────
 

@@ -23,6 +23,7 @@ from src.services.browser import BrowserManager  # noqa: E402
 from src.services.browser_solver import ProxyKind, SolveContext  # noqa: E402
 from src.services.recaptcha_v2 import RecaptchaV2Solver  # noqa: E402
 from src.services.recaptcha_v3 import RecaptchaV3Solver  # noqa: E402
+from tests.support.fakes import as_browser_manager, fake_config  # noqa: E402
 
 
 class FakeContext:

@@ -1,12 +1,9 @@
 """Warm browser-session pool bucketed by egress identity.
 
-Launching a fresh Playwright context per solve is slow and throws away the
-"warmed up" browser state (cookies, JS JIT, TLS session) that makes a session
-look human. ``SessionPool`` keeps a bounded set of live sessions, hands out a
-warm idle one when available, and only creates a new one — via an injected
-async ``context_factory`` — when it must. Sessions accrue a reputation and are
-retired (context closed) when their reputation drops below a threshold or they
-exceed ``max_solves``; a single solve failure no longer forces retirement.
+``SessionPool`` owns a bounded number of live browser contexts and reuses them
+across solves. Sessions are isolated by egress identity: proxyless sessions use
+one bucket and pool-proxy sessions use the proxy id, so a context never changes
+its network identity during its lifetime.
 
 Permits bound only *in-use* sessions: a permit is held from ``checkout`` until
 ``release``, so warm idle sessions never occupy a slot. Total live sessions are
@@ -28,6 +25,7 @@ pool is fully testable with fakes and has no hard Playwright dependency.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import time
 import uuid
 from collections.abc import Sized
@@ -97,18 +95,39 @@ async def _maybe_await_close(context: Any) -> None:
         if closer is None:
             return
         result = closer()
-        if asyncio.iscoroutine(result):
+        if inspect.isawaitable(result):
             await result
     except Exception:  # noqa: BLE001 - retirement must never propagate
         pass
 
 
-def _bucket_key(proxy: Optional[ProxyAsset]) -> str:
-    return proxy.id if proxy is not None else PROXYLESS_KEY
+async def _run_cleanup_uninterruptibly(cleanup: Awaitable[Any]) -> Any:
+    """Finish ownership cleanup before propagating caller cancellation.
+
+    Browser-context close operations update pool capacity only after the real
+    resource is gone. Shielding the cleanup task prevents a cancelled request
+    or shutdown from leaking a context or leaving lifecycle counters stuck.
+    Cancellation is still propagated once cleanup has completed.
+    """
+    task = asyncio.ensure_future(cleanup)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await task
+        raise
 
 
 class SessionPool:
-    """Bounded pool of reusable browser sessions, bucketed by egress identity."""
+    """Bounded, cancellation-safe pool of reusable browser sessions.
+
+    ``_live`` counts all capacity already reserved by the pool: idle sessions,
+    checked-out sessions, contexts currently being constructed, and contexts
+    still closing. A waiter is notified whenever an idle session appears or
+    capacity is truly freed. This is the key invariant that the previous
+    semaphore-only implementation could not express: returning a reusable
+    session does not reduce ``_live``, but it must still wake a waiter so that
+    waiter can claim the newly-idle asset.
+    """
 
     def __init__(
         self,
@@ -120,6 +139,11 @@ class SessionPool:
         max_age_seconds: Optional[float] = None,
         config: Any = None,
     ) -> None:
+        if size <= 0:
+            raise ValueError("session pool size must be greater than zero")
+        if max_solves <= 0:
+            raise ValueError("session max_solves must be greater than zero")
+
         self._factory = context_factory
         self._size = size
         self._max_solves = max_solves
@@ -160,7 +184,7 @@ class SessionPool:
         proxy: Optional[ProxyAsset] = None,
         sitekey: Optional[str] = None,
     ) -> BrowserSession:
-        """Return a warm idle session for ``key``, or create one (bounded by ``size``).
+        """Return an idle session for ``key`` or reserve/build a new one.
 
         Reuses the most recently idled session in the requested bucket when
         possible. When none is idle it waits for a free permit and builds a new
@@ -286,33 +310,72 @@ class SessionPool:
             raise
 
     async def prewarm(self, *, sitekey: Optional[str] = None) -> int:
-        """Create idle proxyless sessions up to the configured pool size.
+        """Create idle proxyless sessions without consuming solve lifetime."""
+        del sitekey  # accepted for call-site compatibility
+        tasks = [
+            asyncio.create_task(self.checkout(key=PROXYLESS_KEY, proxy=None))
+            for _ in range(self._size)
+        ]
+        try:
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+        except BaseException:
+            # ``gather`` cancellation can leave some children already completed
+            # with live leases. Reclaim every successful result before
+            # propagating the startup cancellation/failure.
+            await _run_cleanup_uninterruptibly(
+                self._cancel_and_reclaim_prewarm(tasks)
+            )
+            raise
 
-        Matches the legacy prewarm behaviour: only the ``"proxyless"`` bucket
-        is prewarmed, since pool-proxy sessions are created lazily on first
-        solve for a given proxy.
-        """
-        del sitekey  # accepted for call-site compatibility; not used for prewarm
-        if self._size <= 0:
-            return 0
-        sessions = await asyncio.gather(
-            *[
-                self.checkout(key=PROXYLESS_KEY, proxy=None)
-                for _ in range(self._size)
-            ]
+        sessions = [r for r in results if isinstance(r, BrowserSession)]
+        await asyncio.gather(
+            *(
+                self._release(
+                    session,
+                    success=True,
+                    count_solve=False,
+                )
+                for session in sessions
+            )
         )
-        for session in sessions:
-            await self.release(session, success=True)
+
+        failures = [r for r in results if isinstance(r, BaseException)]
+        if failures:
+            raise failures[0]
         return len(sessions)
 
-    def _pop_idle(self, key: str) -> Optional[BrowserSession]:
+    async def _cancel_and_reclaim_prewarm(
+        self, tasks: List["asyncio.Task[BrowserSession]"]
+    ) -> None:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        sessions = [r for r in results if isinstance(r, BrowserSession)]
+        if sessions:
+            await asyncio.gather(
+                *(
+                    self._release(
+                        session,
+                        success=True,
+                        count_solve=False,
+                    )
+                    for session in sessions
+                )
+            )
+
+    def _ensure_open_locked(self) -> None:
+        if self._closed:
+            raise RuntimeError("session pool is closed")
+
+    def _pop_idle_locked(self, key: str) -> Optional[BrowserSession]:
         bucket = self._idle.get(key)
-        while bucket:
-            session = bucket.pop()
-            if not bucket:
-                del self._idle[key]
-            return session
-        return None
+        if not bucket:
+            return None
+        session = bucket.pop()
+        if not bucket:
+            del self._idle[key]
+        return session
 
     def _idle_count(self) -> int:
         """Number of live idle sessions across all buckets."""
@@ -415,7 +478,9 @@ class SessionPool:
     async def release(
         self, session: BrowserSession, *, success: bool, burned: bool = False
     ) -> None:
-        """Return a session to its bucket, updating its reputation.
+        """Return a checked-out session, or retire it when policy requires."""
+        del burned  # reputation/max-solves policy is authoritative
+        await self._release(session, success=success, count_solve=True)
 
         Each release counts as one completed solve. A session is retired (its
         context closed and its checkout permit freed so a replacement can be
@@ -446,11 +511,26 @@ class SessionPool:
             # Already retired / released: never double-release the permit.
             return
 
-        session.solves += 1
-        if success:
-            session.reputation = min(1.0, session.reputation + 0.05)
-        else:
-            session.reputation = max(0.0, session.reputation - 0.4)
+            if count_solve:
+                session.solves += 1
+                if success:
+                    session.reputation = min(1.0, session.reputation + 0.05)
+                else:
+                    session.reputation = max(0.0, session.reputation - 0.4)
+
+            retire = (
+                self._closed
+                or session.solves >= self._max_solves
+                or session.reputation < 0.3
+            )
+            if retire:
+                session.warm = False
+                self._closing += 1
+            else:
+                session.warm = True
+                self._idle.setdefault(session.bucket_key, []).append(session)
+
+            self._condition.notify_all()
 
         now = time.monotonic()
         # ``idle_since`` is 0 while the session is in use (cleared at
@@ -507,38 +587,18 @@ class SessionPool:
             permits = len(self._permit_holders)
             self._permit_holders.clear()
         for session in sessions:
-            await _maybe_await_close(session.context)
             session.warm = False
         for _ in range(permits):
             self._slots.release()
 
     async def report_outcome(self, session_id: str, *, success: bool) -> bool:
-        """Nudge a session's reputation by id after a real-outcome report.
-
-        Called by /reportCorrect / /reportIncorrect to feed the token-actually-
-        accepted signal back into session selection. Searches both the idle
-        buckets and the in-use map for the session and applies the same
-        reputation delta as ``release`` (``+0.05`` on success, ``-0.4`` on
-        failure, clamped to ``[0, 1]``). Does NOT retire or close the session
-        — eviction still happens via the normal ``release`` path when the
-        reputation drops below ``0.3``.
-
-        Returns ``True`` if the session was found and nudged, ``False`` if it
-        was already retired / gone (a non-fatal no-op for the caller).
-        """
-        async with self._lock:
-            target: Optional[BrowserSession] = None
-            for bucket in self._idle.values():
-                for s in bucket:
-                    if s.id == session_id:
-                        target = s
-                        break
-                if target is not None:
-                    break
+        """Nudge a live session's reputation after a real downstream outcome."""
+        async with self._condition:
+            target: Optional[BrowserSession] = self._in_use.get(session_id)
             if target is None:
-                for s in self._in_use.values():
-                    if s.id == session_id:
-                        target = s
+                for bucket in self._idle.values():
+                    target = next((s for s in bucket if s.id == session_id), None)
+                    if target is not None:
                         break
             if target is None:
                 return False
@@ -548,8 +608,21 @@ class SessionPool:
                 target.reputation = max(0.0, target.reputation - 0.4)
             return True
 
+    def stats(self) -> Dict[str, Any]:
+        """Cheap operational counters for diagnostics and tests."""
+        return {
+            "capacity": self._size,
+            "live": self._live,
+            "idle": sum(len(bucket) for bucket in self._idle.values()),
+            "in_use": len(self._in_use),
+            "creating": self._creating,
+            "closing": self._closing,
+            "waiters": self._waiters,
+            "closed": self._closed,
+        }
+
     def snapshot(self) -> List[Dict[str, Any]]:
-        """Serialisable view of live sessions for an admin endpoint."""
+        """Serialisable view of live sessions for the admin endpoint."""
         result: List[Dict[str, Any]] = []
         idle_rows: List[Tuple[BrowserSession, bool]] = []
         for bucket in self._idle.values():

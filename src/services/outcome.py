@@ -98,25 +98,34 @@ async def record_real_outcome(
 
     proxy_pool = getattr(services, "proxy_pool", None)
     if proxy_id and proxy_pool is not None:
-        # A real downstream verdict is an *outcome* signal, not a transport
-        # failure: a rejected token must not cool a proxy down as if its
-        # connection had failed (the pool ignores non-transport failures).
-        report = getattr(proxy_pool, "report", None)
-        if report is not None:
-            kwargs: dict[str, Any] = {"success": success}
-            if _accepts_stage(report):
-                kwargs["stage"] = "outcome"
+        atomic_outcome = getattr(proxy_pool, "report_real_outcome", None)
+        if callable(atomic_outcome):
             try:
-                await report(proxy_id, **kwargs)
-            except Exception:  # noqa: BLE001 - feedback must never 500 / fail a solve
-                log.debug("proxy_pool.report (real outcome) failed", exc_info=True)
-        if sitekey:
-            try:
-                await proxy_pool.report_sitekey_real(
-                    proxy_id, sitekey, success=success
-                )
-            except Exception:  # noqa: BLE001
-                log.debug("proxy_pool.report_sitekey_real failed", exc_info=True)
+                await atomic_outcome(proxy_id, sitekey, success=success)
+            except Exception:  # noqa: BLE001 - feedback is non-fatal
+                log.debug("proxy_pool.report_real_outcome failed", exc_info=True)
+        else:
+            # A real downstream verdict must not count as transport failure.
+            report = getattr(proxy_pool, "report", None)
+            if report is not None:
+                kwargs: dict[str, Any] = {"success": success}
+                if _accepts_stage(report):
+                    kwargs["stage"] = "outcome"
+                try:
+                    await report(proxy_id, **kwargs)
+                except Exception:  # noqa: BLE001 - feedback must never fail a solve
+                    log.debug("proxy_pool.report (real outcome) failed", exc_info=True)
+            if sitekey:
+                try:
+                    report_sitekey_real = getattr(
+                        proxy_pool, "report_sitekey_real", None
+                    )
+                    if report_sitekey_real is not None:
+                        await report_sitekey_real(proxy_id, sitekey, success=success)
+                except Exception:  # noqa: BLE001
+                    log.debug(
+                        "proxy_pool.report_sitekey_real failed", exc_info=True
+                    )
 
     accounting = getattr(services, "accounting", None)
     if accounting is not None:

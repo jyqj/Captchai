@@ -26,7 +26,9 @@ from src.consumption.token_verify import (  # noqa: E402
     build_token_verifier,
     parse_secret_map,
 )
+from src.core.config import Config  # noqa: E402
 from src.services.turnstile import TurnstileSolver  # noqa: E402
+from tests.support.fakes import as_browser_manager, fake_config  # noqa: E402
 
 
 # ── pure helpers ───────────────────────────────────────────────
@@ -155,8 +157,8 @@ class _FakeVerifier:
         return self.verdict
 
 
-def _config(retries: int = 1):
-    return SimpleNamespace(
+def _config(retries: int = 1) -> Config:
+    return fake_config(
         captcha_retries=retries,
         browser_timeout=5,
         poll_budget=1,

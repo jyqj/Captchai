@@ -1,4 +1,4 @@
-"""Composition root: build and hold the shared asset / consumption / vision layers.
+"""Composition root for shared asset, consumption, and vision services.
 
 Solvers no longer own their model client or build their own pools. Instead a
 single :class:`SolverServices` is constructed at startup and injected into the
@@ -18,10 +18,16 @@ from __future__ import annotations
 
 import inspect
 import logging
+import os
 from typing import Any, Optional
 
+from ..assets.feedback_proxy_pool import (
+    build_feedback_proxy_pool as build_proxy_pool,
+    snapshot_proxy_pool,
+)
+from ..assets.inventory import inventory_proxy_id
 from ..assets.model_pool import ModelPool
-from ..assets.proxy_pool import build_proxy_pool, proxy_from_params
+from ..assets.proxy_pool import proxy_from_params
 from ..assets.session_pool import SessionPool
 from ..consumption.accounting import build_accounting
 from ..consumption.budget import BudgetGuard
@@ -63,7 +69,7 @@ def _in_memory_proxy_pool(config: Config) -> Any:
 
 
 class SolverServices:
-    """Container for every shared cross-cutting service."""
+    """Container and lifecycle owner for cross-cutting solver services."""
 
     def __init__(self, config: Config) -> None:
         self.config = config
@@ -137,7 +143,22 @@ class SolverServices:
         # inventory). They are closed at shutdown so their clients can't leak.
         self._discarded_pools: list[Any] = []
 
-        self._load_proxy_inventory()
+    @classmethod
+    async def create(cls, config: Config) -> "SolverServices":
+        """Build the graph and close partial ownership when startup fails."""
+
+        services = cls.__new__(cls)
+        services._initialize_state(config)
+        try:
+            services._build_components()
+            services._load_proxy_inventory()
+        except BaseException:
+            await services.close()
+            raise
+        return services
+
+    def attach_browser(self, manager: Any) -> None:
+        """Wire the warm-session pool once the browser manager is available."""
 
     # ── construction helpers ──────────────────────────────────
 
@@ -208,9 +229,18 @@ class SolverServices:
             log.info("Prewarmed %d proxyless browser sessions", count)
         return count
 
+    async def proxy_snapshot(self) -> list[dict[str, Any]]:
+        """Return the proxy inventory without blocking the application loop."""
+
+        return await snapshot_proxy_pool(self.proxy_pool)
+
     def _load_proxy_inventory(self) -> None:
-        """Seed the proxy pool from PROXY_POOL env (one proxy per line/comma)."""
-        import os
+        """Seed durable proxy inventory from ``PROXY_POOL`` idempotently.
+
+        Configured proxies receive deterministic ids. Existing backend rows are
+        preserved so health, cooldown, bandwidth, and sitekey history survive
+        restarts; duplicate entries in one boot are collapsed.
+        """
 
         raw = os.environ.get("PROXY_POOL", "").strip()
         if not raw or self.proxy_pool is None:
@@ -299,8 +329,6 @@ class SolverServices:
             log.exception("Failed to close %s during shutdown", name)
 
 
-# Process-wide singleton, set at startup so API routes (getBalance, admin) can
-# read the shared ledger / pools without threading the object through every call.
 _services: Optional[SolverServices] = None
 
 

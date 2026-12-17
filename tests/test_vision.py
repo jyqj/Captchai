@@ -19,6 +19,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from src.assets.model_pool import ModelClient, ModelPool, ModelUsage
 from src.parsing.vision import VisionRequest, VisionResult, VisionRouter
+from tests.support.fakes import as_model_pool
 
 
 # ---------------------------------------------------------------------------
