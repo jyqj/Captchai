@@ -84,6 +84,7 @@ local country = ARGV[12]
 local timezone = ARGV[13]
 local locale = ARGV[14]
 local geo_probed = ARGV[15] == '1'
+local stage = ARGV[16] or 'transport'
 
 -- Mixed-version workers may still perform lock-protected Python RMW writes.
 -- Observe (but never acquire) that compatibility lock so an old writer cannot
@@ -288,7 +289,7 @@ if update_health then
         if tostring(data['state'] or 'healthy') ~= 'burned' then
             data['state'] = 'healthy'
         end
-    else
+    elseif stage == 'transport' then
         data['fail_count'] = (tonumber(data['fail_count'] or 0) or 0) + 1
         local consecutive = (tonumber(data['consecutive_fails'] or 0) or 0) + 1
         data['consecutive_fails'] = consecutive
@@ -565,6 +566,7 @@ class FeedbackManagedProxyPool(_LeaseContextMixin, AtomicManagedProxyPool):
         success: bool,
         bytes_used: int,
         now: float,
+        stage: str = "transport",
     ) -> None:
         proxy.bytes_used += max(0, bytes_used)
         if success:
@@ -572,7 +574,7 @@ class FeedbackManagedProxyPool(_LeaseContextMixin, AtomicManagedProxyPool):
             proxy.consecutive_fails = 0
             if proxy.state != "burned":
                 proxy.state = "healthy"
-        else:
+        elif stage == "transport":
             proxy.fail_count += 1
             proxy.consecutive_fails += 1
             if proxy.consecutive_fails >= self._max_consecutive_fails:
@@ -612,6 +614,7 @@ class FeedbackManagedProxyPool(_LeaseContextMixin, AtomicManagedProxyPool):
         success: bool,
         bytes_used: int = 0,
         sitekey: str = "",
+        stage: str = "transport",
     ) -> bool:
         tracked = self._discard_task_token(proxy_id, lease_token)
         try:
@@ -633,6 +636,7 @@ class FeedbackManagedProxyPool(_LeaseContextMixin, AtomicManagedProxyPool):
                     success=success,
                     bytes_used=bytes_used,
                     now=now,
+                    stage=stage,
                 )
                 if sitekey:
                     self._record_sitekey_locked(
@@ -655,6 +659,7 @@ class FeedbackManagedProxyPool(_LeaseContextMixin, AtomicManagedProxyPool):
         success: bool,
         bytes_used: int = 0,
         lease_token: Optional[str] = None,
+        stage: str = "transport",
     ) -> None:
         token = self._claim_lease(proxy_id, lease_token)
         if token:
@@ -664,6 +669,7 @@ class FeedbackManagedProxyPool(_LeaseContextMixin, AtomicManagedProxyPool):
                     lease_token=token,
                     success=success,
                     bytes_used=bytes_used,
+                    stage=stage,
                 )
             except BaseException:
                 self._restore_lease(proxy_id, token)
@@ -680,6 +686,7 @@ class FeedbackManagedProxyPool(_LeaseContextMixin, AtomicManagedProxyPool):
                     success=success,
                     bytes_used=bytes_used,
                     now=time.monotonic(),
+                    stage=stage,
                 )
 
     async def report_real_outcome(
@@ -694,7 +701,13 @@ class FeedbackManagedProxyPool(_LeaseContextMixin, AtomicManagedProxyPool):
             if proxy is None:
                 return
             now = time.monotonic()
-            self._apply_health_locked(proxy, success=success, bytes_used=0, now=now)
+            self._apply_health_locked(
+                proxy,
+                success=success,
+                bytes_used=0,
+                now=now,
+                stage="outcome",
+            )
             if sitekey:
                 self._record_sitekey_locked(
                     proxy,
@@ -869,6 +882,7 @@ class FeedbackRedisProxyPool(_LeaseContextMixin, AtomicRedisProxyPool):
         timezone: Optional[str] = None,
         locale: Optional[str] = None,
         geo_probed: bool = False,
+        stage: str = "transport",
     ) -> List[str]:
         keys = self._feedback_keys(proxy_id, sitekey)
         args: List[Union[str, int, float]] = [
@@ -887,6 +901,7 @@ class FeedbackRedisProxyPool(_LeaseContextMixin, AtomicRedisProxyPool):
             timezone or "",
             locale or "",
             1 if geo_probed else 0,
+            stage,
         ]
         deadline = time.monotonic() + self._lock_wait_seconds
         while True:
@@ -920,6 +935,7 @@ class FeedbackRedisProxyPool(_LeaseContextMixin, AtomicRedisProxyPool):
         success: bool,
         bytes_used: int = 0,
         sitekey: str = "",
+        stage: str = "transport",
     ) -> bool:
         tracked = self._discard_task_token(proxy_id, lease_token)
         try:
@@ -930,6 +946,7 @@ class FeedbackRedisProxyPool(_LeaseContextMixin, AtomicRedisProxyPool):
                 bytes_used=bytes_used,
                 lease_token=lease_token,
                 sitekey=sitekey,
+                stage=stage,
             )
         except BaseException:
             if tracked:
@@ -944,6 +961,7 @@ class FeedbackRedisProxyPool(_LeaseContextMixin, AtomicRedisProxyPool):
         success: bool,
         bytes_used: int = 0,
         lease_token: Optional[str] = None,
+        stage: str = "transport",
     ) -> None:
         token = self._claim_lease(proxy_id, lease_token)
         if token:
@@ -953,6 +971,7 @@ class FeedbackRedisProxyPool(_LeaseContextMixin, AtomicRedisProxyPool):
                     lease_token=token,
                     success=success,
                     bytes_used=bytes_used,
+                    stage=stage,
                 )
             except BaseException:
                 self._restore_lease(proxy_id, token)
@@ -966,6 +985,7 @@ class FeedbackRedisProxyPool(_LeaseContextMixin, AtomicRedisProxyPool):
             operation="health",
             success=success,
             bytes_used=bytes_used,
+            stage=stage,
         )
 
     async def report_real_outcome(
@@ -980,6 +1000,7 @@ class FeedbackRedisProxyPool(_LeaseContextMixin, AtomicRedisProxyPool):
             operation="real",
             success=success,
             sitekey=sitekey,
+            stage="outcome",
         )
 
     async def report_sitekey(
